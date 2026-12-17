@@ -8,12 +8,14 @@
  *      `webserver/index-inject` 把一段 <style> 塞进 <head> 最前面，让第一帧
  *      就是 ISAF 启动动画，而不是默认的 HARNESS 字标。
  *   2. 自带资源：内置的 /plugins/<pkg>/assets 只放行 svg/png/webp/jpg/jpeg，
- *      启动 MP4 不在白名单里，所以壁纸与启动动画由本插件注册
- *      /theme-isaf/assets 前缀路由自己发。资源只读包内 assets/，不做目录穿越。
+ *      所以壁纸、启动动画与四段交互音效由本插件注册 /theme-isaf/assets 与
+ *      /theme-isaf/sounds 前缀路由自己发。资源只读包内 assets/ 与 sounds/，
+ *      文件名走精确白名单，不做目录穿越。
  *
  * 浏览器半用 `/theme-isaf/assets/wallpaper.png` 作 CRT 边框与设置行预览；
  * 启动画面优先由 dsh-boot-video 播放 `startup.mp4`，boot-video 缺席时
- * 用 `startup-poster.png` 做首帧静态封面。这些路由都由本文件提供。
+ * 用 `startup-poster.png` 做首帧静态封面。浏览器半用 `/theme-isaf/sounds/`
+ * 下的四段音效反馈开始生成、确认、取消与完成。这些路由都由本文件提供。
  *
  * @param {import('cordis').Context} ctx - 宿主侧插件上下文。
  */
@@ -34,6 +36,16 @@ const ASSETS = new Map([
   ['/startup.mp4', { file: 'startup.mp4', type: 'video/mp4' }],
   ['/startup-poster.png', { file: 'startup-poster.png', type: 'image/png' }],
   ['/wallpaper.png', { file: 'wallpaper.png', type: 'image/png' }]
+])
+
+/** 音效路由：文件名与 sounds/ 中的原始文件一致，包含原始拼写 `comfirm.wav`。 */
+const SOUND_PREFIX = '/theme-isaf/sounds'
+
+const SOUNDS = new Map([
+  ['/start.wav', { file: 'start.wav', type: 'audio/wav' }],
+  ['/comfirm.wav', { file: 'comfirm.wav', type: 'audio/wav' }],
+  ['/cancel.wav', { file: 'cancel.wav', type: 'audio/wav' }],
+  ['/complete.mp3', { file: 'complete.mp3', type: 'audio/mpeg' }]
 ])
 
 /** 与 client.js 的 BOOT_VIDEO_FIXED_ASSET / KEY 保持一致。 */
@@ -70,6 +82,7 @@ function hasBootVideoAsset () {
 }
 
 const ASSET_DIR = new URL('./assets/', import.meta.url)
+const SOUND_DIR = new URL('./sounds/', import.meta.url)
 
 /**
  * 首帧换皮：DSH 的 boot 节点稳定钩子是 `[data-dsh-boot]`，挂在 #root 下。
@@ -135,15 +148,15 @@ body:has(#root > [data-dsh-boot]) {
 }
 `
 
-/** 一张资源图对应的 Response；HEAD 只回头。 */
-async function assetResponse(request, asset) {
+/** 一个静态资源对应的 Response；HEAD 只回头。 */
+async function assetResponse(request, asset, directory) {
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return new Response('Method Not Allowed', {
       status: 405,
       headers: { allow: 'GET, HEAD', 'content-type': 'text/plain; charset=utf-8' }
     })
   }
-  const data = await readFile(new URL(asset.file, ASSET_DIR))
+  const data = await readFile(new URL(asset.file, directory))
   const headers = {
     'content-type': asset.type,
     'content-length': String(data.byteLength),
@@ -151,6 +164,21 @@ async function assetResponse(request, asset) {
     'cache-control': 'public, max-age=86400'
   }
   return new Response(request.method === 'HEAD' ? null : data, { status: 200, headers })
+}
+
+/** 按精确路径白名单从包内目录发一个文件；命中不了的一律 404。 */
+async function serveResource(request, prefix, directory, entries) {
+  let suffix = ''
+  try {
+    suffix = new URL(request.url, 'http://theme.local').pathname.slice(prefix.length)
+  } catch (error) {
+    return new Response('Bad Request', { status: 400 })
+  }
+  const asset = entries.get(suffix)
+  if (asset === undefined) {
+    return new Response('Not Found', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8' } })
+  }
+  return assetResponse(request, asset, directory)
 }
 
 /**
@@ -173,24 +201,20 @@ export function apply (ctx) {
 
   // webServer 可能晚于本插件就绪；ctx.inject 会等它出现，插件不因此挂起。
   ctx.inject(['webServer'], function registerAssets (child) {
-    child.effect(function assetRouteEffect () {
-      return child.webServer.register({
-        kind: 'prefix',
-        path: ASSET_PREFIX,
-        resource: async function serveAsset (request) {
-          let suffix = ''
-          try {
-            suffix = new URL(request.url, 'http://theme.local').pathname.slice(ASSET_PREFIX.length)
-          } catch (error) {
-            return new Response('Bad Request', { status: 400 })
+    const routes = [
+      { prefix: ASSET_PREFIX, directory: ASSET_DIR, entries: ASSETS, label: 'theme-isaf: boot assets' },
+      { prefix: SOUND_PREFIX, directory: SOUND_DIR, entries: SOUNDS, label: 'theme-isaf: sounds' }
+    ]
+    for (const route of routes) {
+      child.effect(function assetRouteEffect () {
+        return child.webServer.register({
+          kind: 'prefix',
+          path: route.prefix,
+          resource: function serveAsset (request) {
+            return serveResource(request, route.prefix, route.directory, route.entries)
           }
-          const asset = ASSETS.get(suffix)
-          if (asset === undefined) {
-            return new Response('Not Found', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8' } })
-          }
-          return assetResponse(request, asset)
-        }
-      })
-    }, 'theme-isaf: boot assets')
+        })
+      }, route.label)
+    }
   })
 }

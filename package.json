@@ -1,7 +1,7 @@
 {
   "name": "dsh-theme-isaf",
-  "version": "0.1.8",
-  "description": "ISAF T.C. System —— 冷静 / 科幻 / CRT 气质的 DSH 双模主题（light + dark）",
+  "version": "0.1.9",
+  "description": "ISAF T.C. System —— 冷静 / 科幻 / CRT 气质的 DSH 双模主题（light + dark），带四段交互音效",
   "keywords": [
     "dsh",
     "dsh-plugin",
@@ -23,11 +23,12 @@
     "cordis.patch.yml",
     "README.md",
     "assets",
+    "sounds",
     "scripts"
   ],
   "engines": {
     "node": ">=20",
-    "dsh": ">=0.2.1-rc.2 <0.3.0-0"
+    "dsh": ">=0.3.0-rc.3 <0.4.0-0"
   },
   "scripts": {
     "check": "node scripts/smoke.mjs",
@@ -43,7 +44,9 @@
       "inject": [
         "@deepseek-ai/dsh-client-ui-theme",
         "@deepseek-ai/dsh-client-locale",
-        "@deepseek-ai/dsh-client-ui-settings"
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-api-session-controller"
       ]
     }
   }

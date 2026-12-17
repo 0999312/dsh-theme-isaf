@@ -7,7 +7,8 @@
  *      - overrideTokens 收到 PACKAGE_ID + 一整套 light/dark 双值 token；
  *      - settings.general.item 上注册了一行，id/order/locale 齐全；
  *      - 换强调色会重下一层（token 值确实变了）并写进 localStorage；
- *      - 行组件真的能渲染出三个按钮。
+ *      - 行组件真的能渲染出三个按钮；
+ *      - 四段音效的 URL、预载、开始/完成事件、确认弹窗判定和卸载清理。
  *   3. 对实际 token 值做 WCAG 对比度体检（正文 ≥ 4.5:1，主文本 ≥ 7:1）。
  *
  * 跑法：node scripts/smoke.mjs
@@ -66,9 +67,32 @@ function fakeRequire(name) {
   throw new Error('bundle require an undeclared module: ' + name)
 }
 
+const soundAudio = []
+const soundPlays = []
+class FakeAudio {
+  constructor(src) {
+    this.src = src
+    this.preload = ''
+    this.currentTime = 0
+    this.pauseCalls = 0
+    this.playFailure = null
+    soundAudio.push(this)
+  }
+  play() {
+    soundPlays.push({ src: this.src, at: this.currentTime })
+    if (this.playFailure !== null) return Promise.reject(this.playFailure)
+    return Promise.resolve()
+  }
+  pause() {
+    this.pauseCalls += 1
+  }
+}
+
+const docListeners = new Map()
 const appended = []
 const sandbox = {
   console,
+  Audio: FakeAudio,
   window: {
     __ModuleLoader__: {
       load(definition) {
@@ -85,6 +109,15 @@ const sandbox = {
     }
   },
   document: {
+    addEventListener(type, handler, capture) {
+      const listeners = docListeners.get(type) || []
+      listeners.push({ handler, capture: Boolean(capture) })
+      docListeners.set(type, listeners)
+    },
+    removeEventListener(type, handler, capture) {
+      const listeners = docListeners.get(type) || []
+      docListeners.set(type, listeners.filter((entry) => entry.handler !== handler || entry.capture !== Boolean(capture)))
+    },
     head: {
       appendChild(node) {
         appended.push(node)
@@ -120,11 +153,70 @@ const plugin = definition ? definition.factory(fakeRequire) : null
 
 const calls = { override: [], rows: [], locale: [], effects: [], injects: [] }
 
+function makeObservable(initial) {
+  let value = initial
+  const listeners = new Set()
+  return {
+    getSnapshot() { return value },
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    set(next) {
+      value = next
+      for (const listener of [...listeners]) listener()
+    },
+    listenerCount() { return listeners.size }
+  }
+}
+
+function makeFeed(history) {
+  const initial = history.slice()
+  const windowState = makeObservable({
+    entries: initial,
+    hasMore: false,
+    revision: 0,
+    change: { kind: 'replace', entries: initial }
+  })
+  return {
+    eventSource: { getSnapshot: windowState.getSnapshot, subscribe: windowState.subscribe },
+    emit(entry) {
+      const previous = windowState.getSnapshot()
+      const entries = previous.entries.concat([entry])
+      windowState.set({
+        entries,
+        hasMore: false,
+        revision: previous.revision + 1,
+        change: { kind: 'append', entries: [entry] }
+      })
+    },
+    listenerCount: windowState.listenerCount
+  }
+}
+
+const turnEvent = (type, turn, reason) => ({
+  type: 'event',
+  event: { type, seq: turn, time: turn, data: type === 'turn/end' ? { turn, reason } : { turn } }
+})
+const feedMain = makeFeed([turnEvent('turn/start', 0), turnEvent('turn/end', 0, { kind: 'completed' })])
+const feedOther = makeFeed([turnEvent('turn/start', 0)])
+const soundBindings = new Map([
+  ['main', { sessionId: 'main', eventSource: feedMain.eventSource }],
+  ['other', { sessionId: 'other', eventSource: feedOther.eventSource }]
+])
+const soundSessions = { binding(id) { return soundBindings.get(id) } }
+const currentSession = makeObservable({ key: 'main' })
+const soundUiSession = { adapter: { current: currentSession } }
+const soundDisposers = []
+
 function makeChildContext() {
   return {
+    sessions: soundSessions,
+    uiSession: soundUiSession,
     effect(fn, label) {
       calls.effects.push(label)
       const dispose = fn()
+      if (label === 'theme-isaf: sound effects' && typeof dispose === 'function') soundDisposers.push(dispose)
       return function disposeEffect() {
         if (typeof dispose === 'function') dispose()
       }
@@ -352,6 +444,146 @@ check('换色会重下 override 层并持久化', () => {
   assert.equal(calls.override.length, 2, '未知值应被忽略')
 })
 
+check('四段音效预载，订阅当前主会话，不补播历史', () => {
+  assert.ok(calls.injects.includes('sessions,uiSession'))
+  assert.deepEqual(soundAudio.map((audio) => audio.src), [
+    '/theme-isaf/sounds/start.wav',
+    '/theme-isaf/sounds/comfirm.wav',
+    '/theme-isaf/sounds/cancel.wav',
+    '/theme-isaf/sounds/complete.mp3'
+  ])
+  assert.ok(soundAudio.every((audio) => audio.preload === 'auto'))
+  assert.equal(feedMain.listenerCount(), 1)
+  assert.equal(feedOther.listenerCount(), 0)
+  assert.equal(currentSession.listenerCount(), 1)
+  assert.equal(soundPlays.length, 0)
+})
+
+check('turn/start 播开始，只有 completed 的 turn/end 播完成', () => {
+  const nameOf = (play) => play.src.split('/').pop()
+  const startAudio = soundAudio.find((audio) => audio.src.endsWith('/start.wav'))
+  startAudio.currentTime = 9
+  feedMain.emit(turnEvent('turn/start', 1))
+  assert.equal(soundPlays.length, 1)
+  assert.equal(nameOf(soundPlays[0]), 'start.wav')
+  assert.equal(soundPlays[0].at, 0)
+  feedMain.emit({ type: 'transient', event: { type: 'assistant/live-chunk' } })
+  feedMain.emit(turnEvent('turn/end', 1, { kind: 'error' }))
+  feedMain.emit(turnEvent('turn/end', 2, { kind: 'aborted' }))
+  assert.equal(soundPlays.length, 1, '错误/取消不能当作完成')
+  feedMain.emit(turnEvent('turn/start', 2))
+  assert.deepEqual(soundPlays.slice(1).map(nameOf), ['start.wav'])
+  feedMain.emit(turnEvent('turn/end', 2, { kind: 'completed' }))
+  assert.deepEqual(soundPlays.slice(2).map(nameOf), ['complete.mp3'])
+})
+
+check('切换主会话退订旧事件流，切回只跟新增量', () => {
+  const before = soundPlays.length
+  currentSession.set({ key: 'other' })
+  assert.equal(feedMain.listenerCount(), 0)
+  assert.equal(feedOther.listenerCount(), 1)
+  assert.equal(soundPlays.length, before, '切到含历史的会话不该补播')
+  feedOther.emit(turnEvent('turn/end', 1, { kind: 'completed' }))
+  assert.equal(soundPlays[soundPlays.length - 1].src, '/theme-isaf/sounds/complete.mp3')
+  currentSession.set({ key: 'missing' })
+  assert.equal(feedOther.listenerCount(), 0)
+  currentSession.set({ key: 'main' })
+  assert.equal(feedMain.listenerCount(), 1)
+  assert.equal(soundPlays.length, before + 1)
+})
+
+function dom(tag, className = '', attributes = {}) {
+  return {
+    tagName: tag.toUpperCase(),
+    className,
+    attributes,
+    children: [],
+    parentElement: null,
+    hasAttribute(name) { return Object.prototype.hasOwnProperty.call(this.attributes, name) },
+    closest(selector) {
+      let cursor = this
+      while (cursor !== null) {
+        if (selector === 'button' && cursor.tagName === 'BUTTON') return cursor
+        if (selector === '[role="dialog"][aria-modal="true"]' && cursor.attributes.role === 'dialog' && cursor.attributes['aria-modal'] === 'true') return cursor
+        cursor = cursor.parentElement
+      }
+      return null
+    },
+    querySelectorAll(selector) {
+      assert.equal(selector, 'button')
+      const found = []
+      const walk = (node) => {
+        for (const child of node.children) {
+          if (child.tagName === 'BUTTON') found.push(child)
+          walk(child)
+        }
+      }
+      walk(this)
+      return found
+    }
+  }
+}
+
+function attach(parent, child) {
+  child.parentElement = parent
+  parent.children.push(child)
+  return child
+}
+
+function makeDialog({ shortcut = false, primary = true, outline = true, ghost = false } = {}) {
+  const dialog = dom('div', 'X_dialog', {
+    role: 'dialog',
+    'aria-modal': 'true',
+    ...(shortcut ? { 'data-shortcut-modal': '' } : {})
+  })
+  const footer = attach(dialog, dom('div', 'X_footer'))
+  const buttons = {}
+  if (primary) buttons.primary = attach(footer, dom('button', 'X_primary'))
+  if (outline) buttons.outline = attach(footer, dom('button', 'X_outline'))
+  if (ghost) buttons.ghost = attach(footer, dom('button', 'X_ghost'))
+  return { dialog, footer, buttons }
+}
+
+function dispatchClick(target) {
+  for (const listener of [...(docListeners.get('click') || [])]) listener.handler({ target })
+}
+
+check('确认弹窗 primary / outline 分别播确认 / 取消，其他按钮不播', () => {
+  const confirm = makeDialog({ ghost: true })
+  const icon = attach(confirm.buttons.primary, dom('span', 'icon'))
+  const before = soundPlays.length
+  dispatchClick(icon)
+  dispatchClick(confirm.buttons.outline)
+  assert.deepEqual(soundPlays.slice(before).map((play) => play.src.split('/').pop()), ['comfirm.wav', 'cancel.wav'])
+  dispatchClick(confirm.buttons.ghost)
+  const outside = attach(dom('div'), dom('button', 'X_primary'))
+  dispatchClick(outside)
+  const single = makeDialog({ outline: false })
+  dispatchClick(single.buttons.primary)
+  const settings = makeDialog({ shortcut: true })
+  dispatchClick(settings.buttons.primary)
+  dispatchClick(settings.buttons.outline)
+  const noFooter = dom('div', '', { role: 'dialog', 'aria-modal': 'true' })
+  const stray = attach(noFooter, dom('button', 'X_primary'))
+  dispatchClick(stray)
+  assert.equal(soundPlays.length, before + 2)
+})
+
+check('卸载退订会话、移除点击监听并停音，重复卸载安全', () => {
+  assert.equal(soundDisposers.length, 1)
+  soundDisposers[0]()
+  assert.equal(feedMain.listenerCount(), 0)
+  assert.equal(currentSession.listenerCount(), 0)
+  assert.equal((docListeners.get('click') || []).length, 0)
+  assert.ok(soundAudio.every((audio) => audio.pauseCalls === 1))
+  const before = soundPlays.length
+  feedMain.emit(turnEvent('turn/start', 3))
+  dispatchClick(makeDialog().buttons.primary)
+  assert.equal(soundPlays.length, before)
+  soundDisposers[0]()
+  assert.ok(soundAudio.every((audio) => audio.pauseCalls === 1))
+})
+
 // ---------------------------------------------------------------- 3. 对比度体检
 
 function luminance(hex) {
@@ -495,14 +727,18 @@ check('BOOT_DEFAULTS_SCRIPT 只补 null，不覆盖 off', () => {
 })
 
 check('host 半注册了前缀资源路由', () => {
-  assert.equal(hostRoutes.length, 1)
-  assert.equal(hostRoutes[0].kind, 'prefix')
-  assert.equal(hostRoutes[0].path, '/theme-isaf/assets')
-  assert.equal(typeof hostRoutes[0].resource, 'function')
+  assert.equal(hostRoutes.length, 2)
+  for (const route of hostRoutes) {
+    assert.equal(route.kind, 'prefix')
+    assert.equal(typeof route.resource, 'function')
+  }
+  assert.deepEqual(hostRoutes.map((route) => route.path), ['/theme-isaf/assets', '/theme-isaf/sounds'])
 })
 
-const serve = hostRoutes[0].resource
+const serve = hostRoutes.find((route) => route.path === '/theme-isaf/assets').resource
+const serveSound = hostRoutes.find((route) => route.path === '/theme-isaf/sounds').resource
 const assetUrl = (name) => 'http://127.0.0.1:3080/theme-isaf/assets/' + name
+const soundUrl = (name) => 'http://127.0.0.1:3080/theme-isaf/sounds/' + name
 
 await checkAsync('GET wallpaper.png 返回 image/png 与完整字节数', async () => {
   const response = await serve(new Request(assetUrl('wallpaper.png')))
@@ -554,6 +790,39 @@ await checkAsync('非 GET/HEAD 返回 405 且带 allow', async () => {
   const response = await serve(new Request(assetUrl('wallpaper.png'), { method: 'POST' }))
   assert.equal(response.status, 405)
   assert.equal(response.headers.get('allow'), 'GET, HEAD')
+})
+
+await checkAsync('四段音效按原文件名、MIME 与完整字节返回', async () => {
+  const expected = [
+    ['start.wav', 'audio/wav'],
+    ['comfirm.wav', 'audio/wav'],
+    ['cancel.wav', 'audio/wav'],
+    ['complete.mp3', 'audio/mpeg']
+  ]
+  for (const [name, type] of expected) {
+    const response = await serveSound(new Request(soundUrl(name)))
+    assert.equal(response.status, 200, name)
+    assert.equal(response.headers.get('content-type'), type, name)
+    assert.equal(response.headers.get('cache-control'), 'public, max-age=86400', name)
+    const bytes = await response.arrayBuffer()
+    assert.equal(bytes.byteLength, fs.statSync(path.join(ROOT, 'sounds', name)).size, name)
+  }
+})
+
+await checkAsync('音效支持 HEAD，404/目录探测与 POST 的处理同资源路由', async () => {
+  const head = await serveSound(new Request(soundUrl('complete.mp3'), { method: 'HEAD' }))
+  assert.equal(head.status, 200)
+  assert.equal(head.body, null)
+  assert.equal(head.headers.get('content-type'), 'audio/mpeg')
+  for (const target of ['nope.wav', 'confirm.wav', '%2e%2e/package.json', '../package.json', 'start.wav/extra']) {
+    const response = await serveSound(new Request(soundUrl(target)))
+    assert.equal(response.status, 404, target)
+  }
+  const post = await serveSound(new Request(soundUrl('start.wav'), { method: 'POST' }))
+  assert.equal(post.status, 405)
+  assert.equal(post.headers.get('allow'), 'GET, HEAD')
+  const relative = await serveSound({ url: '/theme-isaf/sounds/start.wav', method: 'GET' })
+  assert.equal(relative.status, 200)
 })
 
 // ---------------------------------------------------------------- 输出

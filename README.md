@@ -47,16 +47,17 @@ ISAF 的全称是 **Independent State Allied Forces**，中文常译“独立国
 - **海报式辉光**：壁纸叠一层从中心向外压暗的冷蓝径向遮罩，参考 `startup-poster.png` 的发光层次，但不直接叠海报图，避免两个 ISAF 标识互相打架。
 - **直角 HUD**：主面板、侧栏、按钮均为直角；保留 72px 战术网格与轻扫描线。
 - **启动动画**：自带 5.53 秒 ISAF 预简报 MP4（H.264 + AAC，638×478）；与 `dsh-boot-video` 联动时完整播放。
+- **四段交互音效**：开始生成、确认弹窗、取消弹窗、任务正常完成各有提示音。
 - **无 backdrop-filter**：面板只用半透明底色。Chrome 在透明祖先链下会把 backdrop 采样成黑色，壁纸会被整片遮掉；这是本主题刻意避开的坑。
 
 ## 安装
 
-需要 DSH `>=0.2.1-rc.2 <0.3.0`、Node.js `>=20`。
+需要 DSH `>=0.3.0-rc.3 <0.4.0-0`、Node.js `>=20`。
 
 ### 方式一：从 tgz 安装
 
 ~~~powershell
-dsh plugin --profile web add <path-to>/dsh-theme-isaf-0.1.8.tgz
+dsh plugin --profile web add <path-to>/dsh-theme-isaf-0.1.9.tgz
 ~~~
 
 ### 方式二：从仓库链目录
@@ -88,18 +89,38 @@ dsh plugin --profile web list
 
 启动视频播放结束后自动淡出，点击或 Esc 可跳过。当前视频约 5.53 秒，包含音轨。
 
+## 交互音效
+
+声音素材放在包内 `sounds/`，由 `/theme-isaf/sounds` 只读路由提供：
+
+| 时机 | 文件 | 说明 |
+| --- | --- | --- |
+| 开始生成 | `start.wav` | 当前主会话的新一轮 `turn/start` |
+| 点击确认弹窗的确认 | `comfirm.wav` | 文件名保留素材原始拼写 |
+| 点击取消弹窗的取消 | `cancel.wav` | 带主按钮和描边按钮的确认对话框 |
+| 任务正常完成 | `complete.mp3` | `turn/end` 且 `reason.kind === 'completed'` |
+
+只跟随当前选中的主会话的新事件，不补播历史；切换会话会解绑旧会话。
+取消、报错或其他非正常结束不播「完成」。音效只在确认对话框的底部按钮上触发，
+设置面板与普通按钮不会误触发；没有 `Audio` 或浏览器拒绝自动播放时会静默跳过，不影响主题。
+
 ## 目录
 
 ~~~text
 dsh-theme-isaf/
 ├─ package.json        # DSH bundle / client 清单
 ├─ cordis.patch.yml    # Loader 行：id theme-isaf，name dsh-theme-isaf
-├─ index.js            # 宿主半：首帧 CSS、启动默认值、/theme-isaf/assets 路由
-├─ client.js           # 浏览器半：48+6 token、HUD 外壳、CRT、设置行
+├─ index.js            # 宿主半：首帧 CSS、启动默认值、assets 与 sounds 路由
+├─ client.js           # 浏览器半：48+6 token、HUD 外壳、CRT、设置行、交互音效
 ├─ assets/
 │  ├─ startup.mp4      # 启动动画（H.264 + AAC，638×478）
 │  ├─ startup-poster.png
 │  └─ wallpaper.png    # 2560×1440 ISAF 壁纸
+├─ sounds/
+│  ├─ start.wav        # 开始生成
+│  ├─ comfirm.wav      # 确认弹窗（保留原始拼写）
+│  ├─ cancel.wav       # 取消弹窗
+│  └─ complete.mp3     # 正常完成
 ├─ scripts/
 │  ├─ smoke.mjs        # 无浏览器自检
 │  └─ palette.ps1      # 参考图取色（色簇 / WCAG 对比度）
@@ -119,7 +140,7 @@ node scripts/smoke.mjs
 
 输出应包含：
 
-- 26 项 bundle / host 契约断言；
+- 33 项 bundle / host 契约断言（含音效路由、事件与弹窗判定）；
 - 48 项 WCAG 对比度断言（3 个强调色 × light/dark × 8 个前景/背景组合）；
 - 最后一行 `全部通过。`。
 
@@ -140,6 +161,7 @@ node scripts/smoke.mjs
 | HUD 外壳 / 壁纸 | `client.js` 的 `SHELL_CSS` + `assets/wallpaper.png` |
 | 启动画面 | `index.js` 的 `BOOT_CSS` + `assets/startup-poster.png` + `assets/startup.mp4` |
 | 启动视频素材 | 同时更新 `client.js` 的 `BOOT_VIDEO_FIXED_ASSET` 与 boot-video 的 user 素材 |
+| 音效文件 | `sounds/` + `index.js` 的 `SOUNDS` + `client.js` 的 `SOUND_FILES`（三处文件名保持一致） |
 
 改完先跑 `node scripts/smoke.mjs`，再刷新 GUI 或重启宿主。
 
@@ -152,7 +174,8 @@ node scripts/smoke.mjs
 - 不要往 `#root > [data-dsh-boot]` 里塞节点：DSH 会在 React 挂载时
   `hydrateRoot` + `dangerouslySetInnerHTML` 复用 boot DOM。启动画面只做 CSS 换皮。
 - `/plugins/<pkg>/assets` 的媒体白名单不含 mp4，因此主题自建
-  `/theme-isaf/assets` 前缀路由；新增资源要同步加入 `index.js` 的 `ASSETS`。
+  `/theme-isaf/assets` 与 `/theme-isaf/sounds` 前缀路由；新增资源要同步加入 `index.js` 的
+  `ASSETS` 或 `SOUNDS`。音效路由响应 `GET` / `HEAD`，未知文件、错误拼写与目录探测返回 404。
 - 真实 GUI 的视觉效果（启动视频、窗口尺寸下的网格、壁纸透明度）仍需装进 profile 后目测；
   自检覆盖的是契约与对比度，不替代视觉验收。
 
@@ -170,5 +193,5 @@ node scripts/smoke.mjs
 
 ## 版本
 
-当前 `0.1.8`：修复窗口顶部拖动回归与设置浅色选项白底浅字，token 扩到 54 个。
+当前 `0.1.9`：兼容范围更新到 DSH 0.3.0-rc.3，新增开始 / 确认 / 取消 / 完成四段交互音效。
 完整变更见 [CHANGELOG.md](CHANGELOG.md)。

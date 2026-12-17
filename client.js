@@ -15,8 +15,9 @@
  *   2. 把 accent 选择持久化到 localStorage（零依赖，避开 schemastery/host Config）；
  *   3. 在设置 → 通用 里自加一行（`settings.general.item`），带壁纸横幅与三个强调色；
  *   4. 给应用外壳加 12px 壁纸边框与一层不挡鼠标的 CRT 扫描线。
+ *   5. 按会话生命周期与确认弹窗的确认 / 取消按钮，播放插件自带的四段音效。
  *
- * 首帧启动画面与资源路由在宿主半 index.js；两边共享包名/入口 id 与资源路径。
+ * 首帧启动画面、壁纸与音效路由在宿主半 index.js；两边共享包名/入口 id 与资源路径。
  */
 window.__ModuleLoader__.load({
   id: 'dsh-theme-isaf',
@@ -38,6 +39,14 @@ window.__ModuleLoader__.load({
     const BOOT_VIDEO_FIXED_ASSET = 'u-isaf-boot'
     const BOOT_VIDEO_SOURCE_KEY = 'dsh-boot-video:source'
     const BOOT_VIDEO_ASSET_KEY = 'dsh-boot-video:asset'
+    const SOUND_PREFIX = '/theme-isaf/sounds/'
+    /** 第三段沿用用户提供的原始拼写 `comfirm.wav`，改文件名时两处要一起改。 */
+    const SOUND_FILES = {
+      start: 'start.wav',
+      confirm: 'comfirm.wav',
+      cancel: 'cancel.wav',
+      complete: 'complete.mp3'
+    }
 
     /** 三个强调色。light 要压得住白字，dark 要压得住深色字。 */
     const ACCENTS = {
@@ -367,6 +376,211 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /** 读取节点的 class token；对缺少 DOM 风格 className 的节点返回空数组。 */
+    function classTokens(node) {
+      if (node === null || node === undefined) return []
+      let value = node.className
+      if (value === null || value === undefined) value = node.getAttribute ? node.getAttribute('class') : ''
+      return typeof value === 'string' ? value.split(/\s+/).filter(Boolean) : []
+    }
+
+    function buttonVariant(button) {
+      const tokens = classTokens(button)
+      if (tokens.some(function hasPrimary(token) { return token.endsWith('_primary') })) return 'primary'
+      if (tokens.some(function hasOutline(token) { return token.endsWith('_outline') })) return 'outline'
+      return null
+    }
+
+    function findFooter(button, dialog) {
+      let node = button.parentElement
+      while (node !== null && node !== undefined && node !== dialog) {
+        if (classTokens(node).some(function isFooter(token) { return token.endsWith('_footer') })) return node
+        node = node.parentElement
+      }
+      return null
+    }
+
+    /**
+     * 只认官方 Modal 底部同时有主按钮与描边按钮的确认对话框。
+     * 设置面板也带 aria-modal，用 data-shortcut-modal 排除；普通信息框只有一个按钮，不响。
+     */
+    function dialogSoundFor(event) {
+      const target = event !== null && event !== undefined ? event.target : null
+      if (target === null || target === undefined || typeof target.closest !== 'function') return null
+      const button = target.closest('button')
+      if (button === null || button === undefined || typeof button.closest !== 'function') return null
+      const dialog = button.closest('[role="dialog"][aria-modal="true"]')
+      if (dialog === null || dialog === undefined) return null
+      if (typeof dialog.hasAttribute === 'function' && dialog.hasAttribute('data-shortcut-modal')) return null
+      const footer = findFooter(button, dialog)
+      if (footer === null || typeof footer.querySelectorAll !== 'function') return null
+      const buttons = footer.querySelectorAll('button')
+      let hasPrimary = false
+      let hasOutline = false
+      let clicked = null
+      for (let i = 0; i < buttons.length; i += 1) {
+        const role = buttonVariant(buttons[i])
+        if (role === 'primary') hasPrimary = true
+        if (role === 'outline') hasOutline = true
+        if (buttons[i] === button) clicked = role
+      }
+      if (!hasPrimary || !hasOutline) return null
+      if (clicked === 'primary') return 'confirm'
+      if (clicked === 'outline') return 'cancel'
+      return null
+    }
+
+    /** 预载四段音频；没有 Audio（例如 SSR）或浏览器拒绝播放时都不影响主题。 */
+    function createSoundPlayer() {
+      if (typeof Audio !== 'function') return null
+      const tracks = Object.create(null)
+      const names = Object.keys(SOUND_FILES)
+
+      for (let i = 0; i < names.length; i += 1) {
+        const name = names[i]
+        try {
+          const audio = new Audio(SOUND_PREFIX + SOUND_FILES[name])
+          audio.preload = 'auto'
+          tracks[name] = audio
+        } catch (error) {
+          console.debug(LOG_PREFIX + ' sound preload failed', name, error)
+        }
+      }
+
+      return {
+        play: function play(name) {
+          const audio = tracks[name]
+          if (audio === null || audio === undefined) return
+          try {
+            audio.currentTime = 0
+            const pending = audio.play()
+            if (pending !== null && pending !== undefined && typeof pending.catch === 'function') {
+              pending.catch(function ignorePlayFailure(error) {
+                if (error === null || error === undefined || error.name !== 'NotAllowedError') {
+                  console.debug(LOG_PREFIX + ' sound playback failed', name, error)
+                }
+              })
+            }
+          } catch (error) {
+            if (error === null || error === undefined || error.name !== 'NotAllowedError') {
+              console.debug(LOG_PREFIX + ' sound playback failed', name, error)
+            }
+          }
+        },
+        dispose: function dispose() {
+          for (let i = 0; i < names.length; i += 1) {
+            const audio = tracks[names[i]]
+            tracks[names[i]] = null
+            if (audio === null || audio === undefined) continue
+            try { audio.pause() } catch (error) {}
+            try { audio.currentTime = 0 } catch (error) {}
+          }
+        }
+      }
+    }
+
+    /**
+     * 音效监听跟着当前主会话走：
+     *   - 只吃事件窗口的 append 增量：turn/start → start；turn/end 且 reason.kind === completed → complete。
+     *   - 切换会话时退订旧 binding 的 eventSource，不把历史窗口当作新事件补播。
+     *   - 点击确认弹窗的 primary / outline 按钮 → confirm / cancel。
+     */
+    function installSoundEffects(ui) {
+      const player = createSoundPlayer()
+      if (player === null) return function noop() {}
+      let disposed = false
+      let attached = null
+      let stopCurrent = null
+
+      function play(name) {
+        if (!disposed) player.play(name)
+      }
+
+      function onWindowChange() {
+        if (disposed || attached === null) return
+        const snapshot = attached.binding.eventSource.getSnapshot()
+        const change = snapshot !== null && snapshot !== undefined ? snapshot.change : null
+        if (change === null || change === undefined || change.kind !== 'append') return
+        for (let i = 0; i < change.entries.length; i += 1) {
+          const entry = change.entries[i]
+          if (entry === null || entry === undefined || entry.type !== 'event') continue
+          const event = entry.event
+          if (event === null || event === undefined) continue
+          if (event.type === 'turn/start') play('start')
+          else if (event.type === 'turn/end') {
+            const reason = event.data !== null && event.data !== undefined ? event.data.reason : null
+            if (reason !== null && reason !== undefined && reason.kind === 'completed') play('complete')
+          }
+        }
+      }
+
+      function detach() {
+        if (attached === null) return
+        const previous = attached
+        attached = null
+        try { previous.unsubscribe() } catch (error) {}
+      }
+
+      const current = ui.uiSession && ui.uiSession.adapter ? ui.uiSession.adapter.current : null
+
+      function sync() {
+        if (disposed || current === null || current === undefined) return
+        if (typeof ui.sessions.binding !== 'function') return
+        const state = current.getSnapshot()
+        const key = state !== null && state !== undefined ? state.key : undefined
+        let next = null
+        try { next = typeof key === 'string' ? ui.sessions.binding(key) : null } catch (error) {}
+        if (attached !== null && attached.binding === next) return
+        detach()
+        if (next === null || next === undefined) return
+        if (next.eventSource === null || next.eventSource === undefined) return
+        if (typeof next.eventSource.subscribe !== 'function' || typeof next.eventSource.getSnapshot !== 'function') return
+        const binding = next
+        const unsubscribe = binding.eventSource.subscribe(onWindowChange)
+        attached = { binding: binding, unsubscribe: unsubscribe }
+      }
+
+      if (current !== null && current !== undefined && typeof current.subscribe === 'function') {
+        stopCurrent = current.subscribe(sync)
+        sync()
+      }
+
+      function onClick(event) {
+        if (disposed) return
+        const name = dialogSoundFor(event)
+        if (name !== null) play(name)
+      }
+
+      const canListen = typeof document !== 'undefined' && document !== null && typeof document.addEventListener === 'function'
+      if (canListen) document.addEventListener('click', onClick, true)
+
+      return function disposeSoundEffects() {
+        if (disposed) return
+        disposed = true
+        if (stopCurrent !== null) {
+          const stop = stopCurrent
+          stopCurrent = null
+          try { stop() } catch (error) {}
+        }
+        detach()
+        if (canListen) document.removeEventListener('click', onClick, true)
+        player.dispose()
+      }
+    }
+
+    function setupSoundEffects(ctx) {
+      if (typeof ctx.inject !== 'function') return
+      ctx.inject(['sessions', 'uiSession'], function mountSoundEffects(ui) {
+        try {
+          ui.effect(function soundEffectsEffect() {
+            return installSoundEffects(ui)
+          }, 'theme-isaf: sound effects')
+        } catch (error) {
+          console.warn(LOG_PREFIX + ' sound effects registration failed', error)
+        }
+      })
+    }
+
     /** 插件自带的样式表（插件自有 data-plugin 标记，卸载时整条移除）。 */
     function installStyles() {
       if (typeof document === 'undefined' || !document.head) return function noop() {}
@@ -556,6 +770,11 @@ window.__ModuleLoader__.load({
         setupSettingsRow()
       } catch (error) {
         console.warn(LOG_PREFIX + ' could not wait for slots/locale; settings row skipped', error)
+      }
+      try {
+        setupSoundEffects(ctx)
+      } catch (error) {
+        console.warn(LOG_PREFIX + ' could not wait for sessions/uiSession; sound effects skipped', error)
       }
     }
 
