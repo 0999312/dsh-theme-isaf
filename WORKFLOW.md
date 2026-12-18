@@ -8,7 +8,7 @@
 
 1. **决策空间是封闭的。** 主题不是自由设计，是 48 个中性 token + 6 个强调派生 token 的双值映射，落位由语义定死。
 2. **取色是机械的。** `scripts/palette.ps1` 把参考图压成 8 个色簇，给出面积、亮度、饱和度、对比度、角色提示；不需要人眼估 hex。
-3. **验收是机器判的。** `scripts/smoke.mjs` 82 项断言（34 项契约 + 48 项 WCAG），红了就是红了，绿了就能交付。
+3. **验收是机器判的。** `scripts/smoke.mjs` 86 项断言（38 项契约 + 48 项 WCAG），红了就是红了，绿了就能交付。
 
 所以一轮的真实工作量是：读一张表、做 5–8 个取舍、跑一次自检。
 
@@ -196,10 +196,10 @@ no  hex       share      L onWhite onBlack   sat  hint
 
 `node scripts/smoke.mjs` 跑两组：
 
-**A. 契约（34 项）**
+**A. 契约（38 项）**
 
-- **A1 浏览器半（20 项）** —— bundle 注册 id、插件对象形状、`factory` 只 `require('react')`、`overrideTokens` 的 source 等于包名、每个 token 都是 `{light, dark}` 双值、设置行注册在 `settings.general.item` 上、zh+en 词典齐、行组件渲染出三个按钮、点按钮回写、换色重下一层并持久化、外壳样式与 CRT 层已安装、不再覆盖 `_frame::before`（Windows 拖拽条）、chip 选中态不借 dimmed token、13 个表面 token 在 light 下仍是深底；五段音效预载、事件判定（`turn/start` 播开始，`completed` 播完成，其余 `turn/end` 播失败）、切换主会话退订、确认弹窗按钮判定与卸载清理。
-- **A2 宿主半（14 项）** —— `ENTRY_ID` 与 cordis 行 id 一致、`webserver/index-inject` 推了首帧样式（含 `[data-dsh-boot]` / `startup-poster.png` / 隐藏默认字标）、`BOOT_DEFAULTS_SCRIPT` 只补 null（空、off、已选三种情形）、`/theme-isaf/assets` 与 `/theme-isaf/sounds` 前缀路由已注册、壁纸/启动封面/启动 MP4 的 MIME 和字节数正确、HEAD 不带 body、相对 URL 也能取到资源、未知资源与目录探测 404、非 GET/HEAD 405；五段音效按原文件名 / MIME / 完整字节返回，HEAD、404、目录探测与 POST 行为同资源路由。
+- **A1 浏览器半（22 项）** —— bundle 注册 id、插件对象形状、`factory` 只 `require('react')`、`overrideTokens` 的 source 等于包名、每个 token 都是 `{light, dark}` 双值、设置行注册在 `settings.general.item` 上、zh+en 词典齐、行组件渲染出三个按钮、点按钮回写、换色重下一层并持久化、外壳样式与 CRT 层已安装、不再覆盖 `_frame::before`（Windows 拖拽条）、chip 选中态不借 dimmed token、13 个表面 token 在 light 下仍是深底；五段音效预载、事件判定（`turn/start` 播开始，`completed` 播完成，其余 `turn/end` 播失败）、切换主会话退订、确认弹窗按钮判定与卸载清理；boot-video 后备导入只在空选择、`hdd` 回退或固定素材时修复，用户明确选 HDD、其它素材或关闭时不抢选择。
+- **A2 宿主半（16 项）** —— `ENTRY_ID` 与 cordis 行 id 一致、`webserver/index-inject` 推了首帧样式（含 `[data-dsh-boot]` / `startup-poster.png` / 隐藏默认字标）、`BOOT_DEFAULTS_SCRIPT` 只补 null（空、off、已选三种情形）、恢复脚本把素材缺失后的 `hdd` 改回 ISAF 且标记后不覆盖用户改选、宿主首次发现固定素材缺失时自动补回并在二次 apply / 素材再次丢失时保持正确标记、`/theme-isaf/assets` 与 `/theme-isaf/sounds` 前缀路由已注册、壁纸/启动封面/启动 MP4 的 MIME 和字节数正确、HEAD 不带 body、相对 URL 也能取到资源、未知资源与目录探测 404、非 GET/HEAD 405；五段音效按原文件名 / MIME / 完整字节返回，HEAD、404、目录探测与 POST 行为同资源路由。
 
 **B. 对比度（48 项）** —— 三个强调色 × 明暗两套 × 八个位点：
 
@@ -245,7 +245,7 @@ no  hex       share      L onWhite onBlack   sat  hint
 **非 token 外壳**（本主题额外交付，不属于 28 个 token）：
 
 - **启动画面**：宿主半在 `<head>` 最前注入 `BOOT_CSS`，用 `#root > [data-dsh-boot]` 的背景换成 `startup-poster.png`，并隐藏自带 wordmark/spinner/hint。不能往 boot DOM 塞节点——React 会用 `hydrateRoot` + `dangerouslySetInnerHTML` 复用它的 innerHTML。
-- **启动 MP4 联动**：`startup.mp4` 使用新版 ISAF 预简报视频（638×478、H.264 + AAC、5.53 秒、2,454,350 B）。客户端加载后若检测到已安装 `dsh-boot-video`，只在用户没选素材时导入并写 `u-isaf-boot`；宿主半在 profile 已 seed 该文件时，额外注入 `BOOT_DEFAULTS_SCRIPT` 补齐 `null` 默认值。
+- **启动 MP4 联动**：`startup.mp4` 使用新版 ISAF 预简报视频（638×478、H.264 + AAC、5.53 秒、2,454,350 B）。宿主半发现 boot-video 的 `assets/user/u-isaf-boot.mp4` 缺失时按固定素材约定自动补回；随后注入带文件身份标记的一次性恢复脚本，在 boot-video 读取选择前把被丢失回退改成的 `hdd` 选回 ISAF。标记在热重载 / 重启后保持不变，用户之后主动改选 HDD、其它素材或关闭时尊重用户；素材再次被 boot-video 清掉并补回时才重新恢复。浏览器半的第一入口只补空值，素材缺失时通过 boot-video 自己的 `/dsh-boot-video/import` 接口后备导入。
 - **资源**：内置 `/plugins/<pkg>/assets` 的媒体白名单只有 svg/png/webp/jpg/jpeg，所以壁纸、启动封面与 MP4 由宿主半注册 `/theme-isaf/assets` 前缀路由自己发；交互音效放在包内 `sounds/`，由独立白名单路由 `/theme-isaf/sounds` 只读提供。
 - **CRT 外壳**：壁纸铺在 `html`、`body` 透明，12px padding 让应用舱浮起来；frame 透明、直角，侧栏与聊天阅读区用 84%–88% 的 `color-mix` 半透明面板，让壁纸从面板后透出。**不要加 `backdrop-filter`**：Chrome 在透明祖先链下会把 backdrop 采样成黑色，壁纸会被整片遮掉。`.tsk-crt` 固定层叠 4px 周期、4.5% 黑线扫描线、极轻的 9s 滚动扫描与 14% 轻暗角；壁纸再叠一层中心留亮、边缘压暗的径向遮罩，参考 `startup-poster.png` 的发光层次。
 

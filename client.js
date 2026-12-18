@@ -337,8 +337,10 @@ window.__ModuleLoader__.load({
     /**
      * 把主题自带的启动 MP4 接到 dsh-boot-video（若已安装）。
      *
-     * 只在用户尚未选择素材时补默认值，绝不覆盖已有选择；boot-video 缺席、
-     * 导入关闭或网络失败都静默退回 index.js 的 BOOT_CSS / 启动封面。
+     * 用户未选素材时补默认值；若素材目录被 boot-video 的升级清掉、它的
+     * dropBrokenAsset 已把选择退回默认 `hdd`，则通过它自己的导入接口把
+     * 固定素材补回来并选回 ISAF。用户其它素材与「关闭」状态不覆盖。
+     * boot-video 缺席、导入关闭或网络失败都静默退回启动封面。
      */
     async function linkBootVideo() {
       try {
@@ -355,8 +357,10 @@ window.__ModuleLoader__.load({
           if (storage.getItem(BOOT_VIDEO_SOURCE_KEY) === null) storage.setItem(BOOT_VIDEO_SOURCE_KEY, 'video')
           return
         }
-        // 已有别的用户素材：不抢用户选择。
-        if (storage.getItem(BOOT_VIDEO_ASSET_KEY) !== null) return
+        // 只修复空选择、固定素材自身，以及 boot-video 回退时写入的默认 hdd；
+        // 其它导入素材仍属于用户选择，不抢。
+        const selected = storage.getItem(BOOT_VIDEO_ASSET_KEY)
+        if (selected !== null && selected !== 'hdd' && selected !== BOOT_VIDEO_FIXED_ASSET) return
 
         const response = await window.fetch('/theme-isaf/assets/startup.mp4')
         if (!response.ok || typeof response.blob !== 'function') return
@@ -370,7 +374,8 @@ window.__ModuleLoader__.load({
         const data = await imported.json()
         const id = data && data.asset && data.asset.id
         if (typeof id !== 'string' || id.length === 0) return
-        if (storage.getItem(BOOT_VIDEO_ASSET_KEY) === null) storage.setItem(BOOT_VIDEO_ASSET_KEY, id)
+        const current = storage.getItem(BOOT_VIDEO_ASSET_KEY)
+        if (current === null || current === 'hdd' || current === BOOT_VIDEO_FIXED_ASSET) storage.setItem(BOOT_VIDEO_ASSET_KEY, id)
         if (storage.getItem(BOOT_VIDEO_SOURCE_KEY) === null) storage.setItem(BOOT_VIDEO_SOURCE_KEY, 'video')
       } catch (error) {
         // 启动装饰失败不影响主题本身。
@@ -784,7 +789,8 @@ window.__ModuleLoader__.load({
       name: PACKAGE_ID,
       // theme 是硬依赖（没有它这个插件没意义）；slots/locale 在 apply 内部按需等待。
       inject: ['theme'],
-      apply
+      apply,
+      __internals: { linkBootVideo }
     }
   }
 })

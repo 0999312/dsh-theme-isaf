@@ -57,7 +57,7 @@ ISAF 的全称是 **Independent State Allied Forces**，中文常译“独立国
 ### 方式一：从 tgz 安装
 
 ~~~powershell
-dsh plugin --profile web add <path-to>/dsh-theme-isaf-0.1.10.tgz
+dsh plugin --profile web add <path-to>/dsh-theme-isaf-0.1.11.tgz
 ~~~
 
 ### 方式二：从仓库链目录
@@ -76,14 +76,18 @@ dsh plugin --profile web list
 
 ## 启动画面与 dsh-boot-video
 
-主题不依赖 `dsh-boot-video`，但两者可以自动联动：
+主题不依赖 `dsh-boot-video`，但两者会自动联动，修复 boot-video 升级后固定素材丢失的问题：
 
-1. 页面加载后检查 boot-video 是否已安装；
-2. 如果 `dsh-boot-video:asset` 为空，把主题内的 `startup.mp4` 通过
-   `POST /dsh-boot-video/import` 导入为固定素材 `u-isaf-boot`；
-3. 只在 `dsh-boot-video:source` / `asset` 为 `null` 时补默认值，
-   **不覆盖**用户已经选择的素材或「关闭」状态；
-4. 宿主半检测到 profile 已有 `assets/user/u-isaf-boot.mp4` 时，才会注入默认值脚本；
+1. 宿主半加载时检查已安装的 boot-video。若它的用户素材目录缺少 `assets/user/u-isaf-boot.mp4`，
+   就直接按固定素材约定从主题包补回文件，不需要手工复制或重新上传。
+2. 页面启动时，宿主注入的脚本在 boot-video 读取选择前执行：若 `dsh-boot-video:asset` 为空、
+   为 `u-isaf-boot`，或已被 boot-video 的丢失回退写成 `hdd`，就把选择恢复到 `u-isaf-boot`
+   并写下一枚恢复标记。标记来自当前文件身份（设备、inode、创建时间、大小）：同一次补回在宿主热重载 /
+   重启后标记不变；boot-video 再次清掉素材、宿主补回新文件后标记才变，下一次恢复仍会生效。
+3. `dsh-boot-video:source` 为关闭或其它播放源时不改；标记存在后，用户再主动改选 HDD 或其它素材
+   不会被反复覆盖，未知的用户素材也保留原选择。
+4. 浏览器半保留首次安装的后备导入：检查 `/dsh-boot-video/asset/u-isaf-boot.mp4`，缺失时把主题内的
+   `startup.mp4` 通过 `POST /dsh-boot-video/import` 导入；此时只修复空选择、`hdd` 回退与固定素材自身。
 5. 没有 boot-video，或用户关闭了开机动画：`BOOT_CSS` 使用 `startup-poster.png`
    做静态首帧，不会退回默认 HARNESS 字标。
 
@@ -111,7 +115,7 @@ dsh plugin --profile web list
 dsh-theme-isaf/
 ├─ package.json        # DSH bundle / client 清单
 ├─ cordis.patch.yml    # Loader 行：id theme-isaf，name dsh-theme-isaf
-├─ index.js            # 宿主半：首帧 CSS、启动默认值、assets 与 sounds 路由
+├─ index.js            # 宿主半：首帧 CSS、boot-video 素材自动补回与恢复脚本、assets 与 sounds 路由
 ├─ client.js           # 浏览器半：48+6 token、HUD 外壳、CRT、设置行、交互音效
 ├─ assets/
 │  ├─ startup.mp4      # 启动动画（H.264 + AAC，638×478）
@@ -142,7 +146,7 @@ node scripts/smoke.mjs
 
 输出应包含：
 
-- 34 项 bundle / host 契约断言（含音效路由、事件与弹窗判定）；
+- 38 项 bundle / host 契约断言（含音效路由、事件与弹窗判定、boot-video 自动恢复）；
 - 48 项 WCAG 对比度断言（3 个强调色 × light/dark × 8 个前景/背景组合）；
 - 最后一行 `全部通过。`。
 
@@ -162,7 +166,7 @@ node scripts/smoke.mjs
 | 设置行外观 | `client.js` 的 `AccentRow` 与 `CSS` |
 | HUD 外壳 / 壁纸 | `client.js` 的 `SHELL_CSS` + `assets/wallpaper.png` |
 | 启动画面 | `index.js` 的 `BOOT_CSS` + `assets/startup-poster.png` + `assets/startup.mp4` |
-| 启动视频素材 | 同时更新 `client.js` 的 `BOOT_VIDEO_FIXED_ASSET` 与 boot-video 的 user 素材 |
+| 启动视频素材 | 替换 `assets/startup.mp4`；宿主会按固定素材约定自动补回 boot-video 的 user 素材 |
 | 音效文件 | `sounds/` + `index.js` 的 `SOUNDS` + `client.js` 的 `SOUND_FILES`（三处文件名保持一致） |
 
 改完先跑 `node scripts/smoke.mjs`，再刷新 GUI 或重启宿主。
@@ -195,5 +199,5 @@ node scripts/smoke.mjs
 
 ## 版本
 
-当前 `0.1.10`：兼容 DSH 0.3.0-rc.3，五段交互音效补齐任务失败 / 中断提示。
+当前 `0.1.11`：兼容 DSH 0.3.0-rc.3，boot-video 升级后自动补回启动素材并恢复用户选择。
 完整变更见 [CHANGELOG.md](CHANGELOG.md)。

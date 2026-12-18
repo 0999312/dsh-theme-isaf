@@ -14,6 +14,7 @@
  * 跑法：node scripts/smoke.mjs
  */
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import vm from 'node:vm'
 import assert from 'node:assert/strict'
@@ -279,6 +280,82 @@ plugin.apply(ctx)
 
 check('factory 只 require 了 react', () => {
   assert.deepEqual([...new Set(requireLog)], ['react'])
+})
+
+const BOOT_SOURCE_KEY = 'dsh-boot-video:source'
+const BOOT_ASSET_KEY = 'dsh-boot-video:asset'
+const BOOT_RECOVERY_KEY = 'dsh-theme-isaf:boot-video-recovery'
+const savedBootKeys = new Map([BOOT_SOURCE_KEY, BOOT_ASSET_KEY, BOOT_RECOVERY_KEY].map((key) => [key, store.get(key)]))
+
+function resetBootStorage(initial) {
+  for (const key of [BOOT_SOURCE_KEY, BOOT_ASSET_KEY, BOOT_RECOVERY_KEY]) store.delete(key)
+  for (const [key, value] of Object.entries(initial)) store.set(key, value)
+}
+
+await checkAsync('boot-video 联动：选中的固定素材缺失时自动导入并选回', async () => {
+  const calls = []
+  let hasAsset = false
+  sandbox.window.fetch = async (url, init = {}) => {
+    calls.push({ url, method: init.method || 'GET' })
+    if (url === '/dsh-boot-video/asset/u-isaf-boot.mp4') return { ok: hasAsset }
+    if (url === '/theme-isaf/assets/startup.mp4') return { ok: true, blob: async () => ({ size: 1234 }) }
+    if (url === '/dsh-boot-video/import') return { ok: true, json: async () => ({ asset: { id: 'u-isaf-boot' } }) }
+    throw new Error('unexpected fetch: ' + url)
+  }
+  try {
+    resetBootStorage({ [BOOT_ASSET_KEY]: 'hdd' })
+    await plugin.__internals.linkBootVideo()
+    assert.equal(store.get(BOOT_ASSET_KEY), 'u-isaf-boot')
+    assert.equal(store.get(BOOT_SOURCE_KEY), 'video')
+    const upload = calls.find((call) => call.url === '/dsh-boot-video/import')
+    assert.equal(upload && upload.method, 'POST')
+
+    resetBootStorage({ [BOOT_ASSET_KEY]: 'u-isaf-boot' })
+    calls.length = 0
+    await plugin.__internals.linkBootVideo()
+    assert.equal(store.get(BOOT_ASSET_KEY), 'u-isaf-boot')
+    assert.ok(calls.some((call) => call.url === '/dsh-boot-video/import'))
+  } finally {
+    delete sandbox.window.fetch
+  }
+})
+
+await checkAsync('boot-video 联动：已有文件且明确选 HDD / 其它素材 / 关闭时不抢选择', async () => {
+  const calls = []
+  let hasAsset = false
+  sandbox.window.fetch = async (url, init = {}) => {
+    calls.push({ url, method: init.method || 'GET' })
+    if (url === '/dsh-boot-video/asset/u-isaf-boot.mp4') return { ok: hasAsset }
+    throw new Error('unexpected fetch: ' + url)
+  }
+  try {
+    resetBootStorage({ [BOOT_ASSET_KEY]: 'hdd', [BOOT_SOURCE_KEY]: 'video' })
+    hasAsset = true
+    await plugin.__internals.linkBootVideo()
+    assert.equal(store.get(BOOT_ASSET_KEY), 'hdd')
+    assert.equal(calls.some((call) => call.url === '/dsh-boot-video/import'), false)
+
+    resetBootStorage({ [BOOT_ASSET_KEY]: 'u-someone' })
+    hasAsset = false
+    calls.length = 0
+    await plugin.__internals.linkBootVideo()
+    assert.equal(store.get(BOOT_ASSET_KEY), 'u-someone')
+    assert.equal(store.has(BOOT_SOURCE_KEY), false)
+    assert.equal(calls.some((call) => call.url === '/dsh-boot-video/import'), false)
+
+    resetBootStorage({ [BOOT_ASSET_KEY]: 'hdd', [BOOT_SOURCE_KEY]: 'off' })
+    calls.length = 0
+    await plugin.__internals.linkBootVideo()
+    assert.equal(calls.length, 0)
+    assert.equal(store.get(BOOT_ASSET_KEY), 'hdd')
+    assert.equal(store.get(BOOT_SOURCE_KEY), 'off')
+  } finally {
+    delete sandbox.window.fetch
+    for (const [key, value] of savedBootKeys) {
+      if (value === undefined) store.delete(key)
+      else store.set(key, value)
+    }
+  }
 })
 
 check('apply 下了一层 override，source = 包名', () => {
@@ -692,7 +769,13 @@ const hostCtx = {
     })
   }
 }
-host.apply(hostCtx)
+// 自检不碰真实 profile 的 boot-video 目录：给它一个临时 user 素材根。
+const hostFixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'theme-isaf-host-'))
+process.on('exit', () => {
+  try { fs.rmSync(hostFixtureRoot, { recursive: true, force: true }) } catch {}
+})
+host.apply(hostCtx, { bootVideoRoot: hostFixtureRoot, sourceFile: path.join(ROOT, 'assets', 'startup.mp4') })
+assert.equal(fs.existsSync(path.join(hostFixtureRoot, 'assets', 'user', 'u-isaf-boot.mp4')), true)
 
 check('host 半向 webserver/index-inject 推了首帧样式', () => {
   assert.ok(hostEvents.length >= 1, '没有 index-inject 监听器')
@@ -740,6 +823,145 @@ check('BOOT_DEFAULTS_SCRIPT 只补 null，不覆盖 off', () => {
   assert.equal(off.has('dsh-boot-video:asset'), false)
   const chosen = run({ 'dsh-boot-video:source': 'video', 'dsh-boot-video:asset': 'u-someone' })
   assert.equal(chosen.get('dsh-boot-video:asset'), 'u-someone')
+})
+
+function runBootScript(script, initial) {
+  const storage = new Map(Object.entries(initial))
+  vm.runInNewContext(script, {
+    window: { localStorage: {
+      getItem(key) { return storage.has(key) ? storage.get(key) : null },
+      setItem(key, value) { storage.set(key, String(value)) }
+    } }
+  })
+  return storage
+}
+
+check('boot 恢复脚本：素材被清后把 hdd 选回 ISAF，标记后不覆盖用户改选', () => {
+  const recovery = host.makeBootDefaultsScript('boot-recovery-1')
+  const repaired = runBootScript(recovery, { [BOOT_SOURCE_KEY]: 'video', [BOOT_ASSET_KEY]: 'hdd' })
+  assert.equal(repaired.get(BOOT_ASSET_KEY), 'u-isaf-boot')
+  assert.equal(repaired.get(BOOT_RECOVERY_KEY), 'boot-recovery-1')
+
+  // boot-video 再次挂载/刷新会复用同一份宿主脚本；用户改选 HDD 后必须尊重它。
+  repaired.set(BOOT_ASSET_KEY, 'hdd')
+  const chosenBack = runBootScript(recovery, Object.fromEntries(repaired))
+  assert.equal(chosenBack.get(BOOT_ASSET_KEY), 'hdd')
+  assert.equal(chosenBack.get(BOOT_RECOVERY_KEY), 'boot-recovery-1')
+
+  // 下一次 boot-video 升级清掉文件时，宿主会换新标记，恢复再次生效。
+  const nextRecovery = host.makeBootDefaultsScript('boot-recovery-2')
+  const repairedAgain = runBootScript(nextRecovery, { [BOOT_SOURCE_KEY]: 'video', [BOOT_ASSET_KEY]: 'hdd' })
+  assert.equal(repairedAgain.get(BOOT_ASSET_KEY), 'u-isaf-boot')
+  assert.equal(repairedAgain.get(BOOT_RECOVERY_KEY), 'boot-recovery-2')
+
+  const custom = runBootScript(nextRecovery, { [BOOT_ASSET_KEY]: 'u-someone' })
+  assert.equal(custom.get(BOOT_ASSET_KEY), 'u-someone')
+  assert.equal(custom.get(BOOT_SOURCE_KEY), 'video')
+  assert.equal(custom.has(BOOT_RECOVERY_KEY), false)
+
+  const off = runBootScript(nextRecovery, { [BOOT_SOURCE_KEY]: 'off', [BOOT_ASSET_KEY]: 'hdd' })
+  assert.equal(off.get(BOOT_ASSET_KEY), 'hdd')
+  assert.equal(off.has(BOOT_RECOVERY_KEY), false)
+
+  const defaultOnly = runBootScript(host.BOOT_DEFAULTS_SCRIPT, { [BOOT_ASSET_KEY]: 'hdd' })
+  assert.equal(defaultOnly.get(BOOT_ASSET_KEY), 'hdd')
+  assert.equal(defaultOnly.has(BOOT_RECOVERY_KEY), false)
+})
+
+await checkAsync('宿主首次发现 boot-video 用户素材缺失时自动补回并注入一次性恢复脚本', async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'theme-isaf-boot-'))
+  try {
+    const sourceFile = path.join(ROOT, 'assets', 'startup.mp4')
+    const first = host.ensureBootVideoAsset({ bootVideoRoot: tempRoot, sourceFile })
+    assert.equal(first.available, true)
+    assert.equal(first.restored, true)
+    assert.equal(typeof first.recoveryToken, 'string')
+    assert.ok(first.recoveryToken.length > 0)
+    const seeded = path.join(tempRoot, 'assets', 'user', 'u-isaf-boot.mp4')
+    assert.equal(fs.readFileSync(first.target).equals(fs.readFileSync(sourceFile)), true)
+    assert.equal(first.target, seeded)
+
+    const second = host.ensureBootVideoAsset({ bootVideoRoot: tempRoot, sourceFile })
+    assert.equal(second.available, true)
+    assert.equal(second.restored, false)
+    assert.equal(second.recoveryToken, first.recoveryToken)
+
+    // 模拟 boot-video 升级再次清空素材：新文件是新身份，需要一份新的恢复标记。
+    fs.unlinkSync(seeded)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    const third = host.ensureBootVideoAsset({ bootVideoRoot: tempRoot, sourceFile })
+    assert.equal(third.available, true)
+    assert.equal(third.restored, true)
+    assert.notEqual(third.recoveryToken, first.recoveryToken)
+
+    const tempRoot2 = fs.mkdtempSync(path.join(os.tmpdir(), 'theme-isaf-boot-apply-'))
+    try {
+      const events = []
+      const routes = []
+      host.apply({
+        on(event, handler, options) {
+          events.push({ event, handler, options })
+          return function off() {}
+        },
+        inject(deps, callback) {
+          return callback({
+            effect(fn) { return fn() },
+            webServer: { register(route) { routes.push(route); return function unregister() {} } }
+          })
+        }
+      }, { bootVideoRoot: tempRoot2, sourceFile })
+      assert.equal(routes.length, 2)
+      let script = null
+      for (const entry of events) {
+        if (entry.event !== 'webserver/index-inject') continue
+        const rows = []
+        entry.handler(rows)
+        const row = rows.find((candidate) => candidate.kind === 'script')
+        if (row) script = row.text
+      }
+      assert.ok(script, '缺失素材自动补回后没有注册 boot 恢复脚本')
+      const recovery = /var recovery = "([^"]+)"/.exec(script)
+      assert.ok(recovery, '恢复脚本没有带当前批次的标记')
+      const state = runBootScript(script, { [BOOT_SOURCE_KEY]: 'video', [BOOT_ASSET_KEY]: 'hdd' })
+      assert.equal(state.get(BOOT_ASSET_KEY), 'u-isaf-boot')
+      assert.equal(state.get(BOOT_RECOVERY_KEY), recovery[1])
+      assert.equal(fs.existsSync(path.join(tempRoot2, 'assets', 'user', 'u-isaf-boot.mp4')), true)
+
+      // 宿主热重载再次 apply 时文件已存在，但同一批恢复的标记不能丢。
+      const eventsAgain = []
+      host.apply({
+        on(event, handler, options) {
+          eventsAgain.push({ event, handler, options })
+          return function off() {}
+        },
+        inject(deps, callback) {
+          return callback({
+            effect(fn) { return fn() },
+            webServer: { register() { return function unregister() {} } }
+          })
+        }
+      }, { bootVideoRoot: tempRoot2, sourceFile })
+      let scriptAgain = null
+      for (const entry of eventsAgain) {
+        if (entry.event !== 'webserver/index-inject') continue
+        const rows = []
+        entry.handler(rows)
+        const row = rows.find((candidate) => candidate.kind === 'script')
+        if (row) scriptAgain = row.text
+      }
+      assert.ok(scriptAgain, '二次 apply 后没有注入 boot 恢复脚本')
+      const recoveryAgain = /var recovery = "([^"]+)"/.exec(scriptAgain)
+      assert.ok(recoveryAgain)
+      assert.equal(recoveryAgain[1], recovery[1])
+      const stateAgain = runBootScript(scriptAgain, { [BOOT_SOURCE_KEY]: 'video', [BOOT_ASSET_KEY]: 'hdd' })
+      assert.equal(stateAgain.get(BOOT_ASSET_KEY), 'u-isaf-boot')
+      assert.equal(stateAgain.get(BOOT_RECOVERY_KEY), recovery[1])
+    } finally {
+      fs.rmSync(tempRoot2, { recursive: true, force: true })
+    }
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true })
+  }
 })
 
 check('host 半注册了前缀资源路由', () => {

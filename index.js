@@ -20,10 +20,11 @@
  * @param {import('cordis').Context} ctx - 宿主侧插件上下文。
  */
 
-import { existsSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 /** Loader 插件行 id，与 cordis.patch.yml 的 `id:`、client.js 的 ENTRY_ID 保持一致。 */
 export const ENTRY_ID = 'theme-isaf'
@@ -53,32 +54,102 @@ const SOUNDS = new Map([
 const BOOT_VIDEO_ASSET_ID = 'u-isaf-boot'
 const BOOT_VIDEO_SOURCE_KEY = 'dsh-boot-video:source'
 const BOOT_VIDEO_ASSET_KEY = 'dsh-boot-video:asset'
+const BOOT_VIDEO_RECOVERY_KEY = 'dsh-theme-isaf:boot-video-recovery'
+const BOOT_VIDEO_STARTUP = new URL('./assets/startup.mp4', import.meta.url)
 
 /**
- * 若宿主 profile 里装了 dsh-boot-video，并且用户素材目录已经有 ISAF 的固定素材，
- * 就在 boot-video 自己的启动脚本之前把默认素材补进 localStorage。
- * 只补 null，绝不覆盖用户已经做出的选择。
+ * 宿主在 boot-video 启动前补默认素材；`recoveryToken` 非空时还负责把
+ * “素材刚被重装清掉、boot-video 暂时退回 HDD”的旧选择一次性修回 ISAF。
+ * 标记按恢复批次变化：恢复后的下一次刷新不会覆盖用户主动改选的 HDD。
  */
-export const BOOT_DEFAULTS_SCRIPT = `
-try {
-  var storage = window.localStorage;
-  var source = storage.getItem('${BOOT_VIDEO_SOURCE_KEY}');
-  if (source !== 'off' && source !== '550c') {
-    if (storage.getItem('${BOOT_VIDEO_SOURCE_KEY}') === null) storage.setItem('${BOOT_VIDEO_SOURCE_KEY}', 'video');
-    if (storage.getItem('${BOOT_VIDEO_ASSET_KEY}') === null) storage.setItem('${BOOT_VIDEO_ASSET_KEY}', '${BOOT_VIDEO_ASSET_ID}');
-  }
-} catch (error) {}
+export function makeBootDefaultsScript (recoveryToken = '') {
+  const recovery = typeof recoveryToken === 'string' ? recoveryToken : ''
+  return `
+(function () {
+  try {
+    var storage = window.localStorage;
+    var source = storage.getItem('${BOOT_VIDEO_SOURCE_KEY}');
+    if (source === 'off' || source === '550c') return;
+    var asset = storage.getItem('${BOOT_VIDEO_ASSET_KEY}');
+    var recovery = ${JSON.stringify(recovery)};
+    var canRecover = recovery !== ''
+      && storage.getItem('${BOOT_VIDEO_RECOVERY_KEY}') !== recovery
+      && (asset === null || asset === 'hdd' || asset === '${BOOT_VIDEO_ASSET_ID}');
+    if (source === null) storage.setItem('${BOOT_VIDEO_SOURCE_KEY}', 'video');
+    if (canRecover) {
+      if (asset !== '${BOOT_VIDEO_ASSET_ID}') storage.setItem('${BOOT_VIDEO_ASSET_KEY}', '${BOOT_VIDEO_ASSET_ID}');
+      storage.setItem('${BOOT_VIDEO_RECOVERY_KEY}', recovery);
+    } else if (asset === null) {
+      storage.setItem('${BOOT_VIDEO_ASSET_KEY}', '${BOOT_VIDEO_ASSET_ID}');
+    }
+  } catch (error) {}
+})()
 `
+}
+
+export const BOOT_DEFAULTS_SCRIPT = makeBootDefaultsScript()
 
 const requireFromTheme = createRequire(import.meta.url)
 
-/** @returns {boolean} 本机 profile 是否已 seed 固定启动素材。 */
-function hasBootVideoAsset () {
+function makeRecoveryToken () {
+  return Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10)
+}
+
+/**
+ * 用已落盘素材的文件身份做恢复标记：同一次补回在宿主重新 apply（HMR）或
+ * 重启后保持不变，文件被 boot-video 升级删掉再补回时得到新身份，恢复才再次生效。
+ */
+function bootVideoRecoveryToken (target) {
   try {
-    const packagePath = requireFromTheme.resolve('dsh-boot-video/package.json')
-    return existsSync(join(dirname(packagePath), 'assets', 'user', BOOT_VIDEO_ASSET_ID + '.mp4'))
+    const stat = statSync(target, { bigint: true })
+    return [stat.dev, stat.ino, stat.birthtimeNs, stat.size].join('-')
   } catch (error) {
-    return false
+    return ''
+  }
+}
+
+/**
+ * 确保 boot-video 的用户素材目录里有主题的启动视频。
+ *
+ * `dsh-boot-video` 的导入素材放在自己的 `assets/user/`，插件重装/升级会清掉
+ * 这个目录；浏览器里的旧选择随后也会被它的 `dropBrokenAsset` 改成默认 `hdd`。
+ * 这里在宿主启动时按 boot-video 公开的素材约定自动补回固定素材，并在本次确实
+ * 补回时生成一个恢复标记，交给启动脚本一次性修回选择。
+ *
+ * @param {{ bootVideoRoot?: string, sourceFile?: string }} [options] - 测试用路径覆盖。
+ * @returns {{ available: boolean, restored: boolean, target?: string, recoveryToken?: string, error?: Error }}
+ */
+export function ensureBootVideoAsset (options = {}) {
+  let bootVideoRoot = options.bootVideoRoot
+  if (bootVideoRoot === undefined) {
+    try {
+      bootVideoRoot = dirname(requireFromTheme.resolve('dsh-boot-video/package.json'))
+    } catch (error) {
+      return { available: false, restored: false }
+    }
+  }
+
+  const sourceFile = options.sourceFile ?? fileURLToPath(BOOT_VIDEO_STARTUP)
+  const target = join(bootVideoRoot, 'assets', 'user', BOOT_VIDEO_ASSET_ID + '.mp4')
+  if (existsSync(target)) {
+    return { available: true, restored: false, target, recoveryToken: bootVideoRecoveryToken(target) || undefined }
+  }
+
+  let staging = ''
+  try {
+    if (!existsSync(sourceFile)) {
+      return { available: false, restored: false, target, error: new Error('theme startup video is missing: ' + sourceFile) }
+    }
+    mkdirSync(dirname(target), { recursive: true })
+    staging = target + '.isaf-seed-' + process.pid + '-' + makeRecoveryToken() + '.tmp'
+    copyFileSync(sourceFile, staging)
+    renameSync(staging, target)
+    return { available: true, restored: true, target, recoveryToken: bootVideoRecoveryToken(target) || makeRecoveryToken() }
+  } catch (error) {
+    if (staging !== '') {
+      try { rmSync(staging, { force: true }) } catch (cleanupError) {}
+    }
+    return { available: existsSync(target), restored: false, target, error }
   }
 }
 
@@ -186,17 +257,21 @@ async function serveResource(request, prefix, directory, entries) {
  * 挂载宿主半。
  * @param {import('cordis').Context} ctx
  */
-export function apply (ctx) {
+export function apply (ctx, options = {}) {
   // 首帧样式：prepend 保证它排在 dist 的 CSS 之前，第一帧就生效。
   ctx.on('webserver/index-inject', function injectBootStyle (table) {
     table.push({ kind: 'style', text: BOOT_CSS })
   }, { prepend: true })
 
-  // 只有本机 profile 已 seed 固定素材时才改 boot-video 的默认值；
-  // 否则 boot-video 会去请求一个不存在的 u-isaf-boot.mp4。
-  if (hasBootVideoAsset()) {
+  // 先自动补素材（含 boot-video 重装后的空目录），再让启动脚本在它挂载前修回选择。
+  const bootVideo = ensureBootVideoAsset(options)
+  if (bootVideo.error) console.warn('[theme-isaf] boot-video asset auto-seed failed', bootVideo.error)
+  if (bootVideo.available) {
+    // 素材已存在也要带上它自己的标记：宿主升级后可能连续 apply 两次，第一次
+    // 已把文件补回，第二次不能因此丢掉还未送达浏览器的恢复脚本。
+    const bootstrap = bootVideo.recoveryToken ? makeBootDefaultsScript(bootVideo.recoveryToken) : BOOT_DEFAULTS_SCRIPT
     ctx.on('webserver/index-inject', function injectBootDefaults (table) {
-      table.push({ kind: 'script', text: BOOT_DEFAULTS_SCRIPT })
+      table.push({ kind: 'script', text: bootstrap })
     }, { prepend: true })
   }
 
