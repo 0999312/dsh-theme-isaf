@@ -8,7 +8,7 @@
  *      - settings.general.item 上注册了一行，id/order/locale 齐全；
  *      - 换强调色会重下一层（token 值确实变了）并写进 localStorage；
  *      - 行组件真的能渲染出三个按钮；
- *      - 四段音效的 URL、预载、开始/完成事件、确认弹窗判定和卸载清理。
+ *      - 五段音效的 URL、预载、开始 / 完成 / 失败事件、确认弹窗判定和卸载清理。
  *   3. 对实际 token 值做 WCAG 对比度体检（正文 ≥ 4.5:1，主文本 ≥ 7:1）。
  *
  * 跑法：node scripts/smoke.mjs
@@ -444,13 +444,14 @@ check('换色会重下 override 层并持久化', () => {
   assert.equal(calls.override.length, 2, '未知值应被忽略')
 })
 
-check('四段音效预载，订阅当前主会话，不补播历史', () => {
+check('五段音效预载，订阅当前主会话，不补播历史', () => {
   assert.ok(calls.injects.includes('sessions,uiSession'))
   assert.deepEqual(soundAudio.map((audio) => audio.src), [
     '/theme-isaf/sounds/start.wav',
     '/theme-isaf/sounds/comfirm.wav',
     '/theme-isaf/sounds/cancel.wav',
-    '/theme-isaf/sounds/complete.mp3'
+    '/theme-isaf/sounds/complete.mp3',
+    '/theme-isaf/sounds/failed.wav'
   ])
   assert.ok(soundAudio.every((audio) => audio.preload === 'auto'))
   assert.equal(feedMain.listenerCount(), 1)
@@ -459,7 +460,7 @@ check('四段音效预载，订阅当前主会话，不补播历史', () => {
   assert.equal(soundPlays.length, 0)
 })
 
-check('turn/start 播开始，只有 completed 的 turn/end 播完成', () => {
+check('turn/start 播开始，completed 播完成，异常 turn/end 播失败', () => {
   const nameOf = (play) => play.src.split('/').pop()
   const startAudio = soundAudio.find((audio) => audio.src.endsWith('/start.wav'))
   startAudio.currentTime = 9
@@ -469,12 +470,27 @@ check('turn/start 播开始，只有 completed 的 turn/end 播完成', () => {
   assert.equal(soundPlays[0].at, 0)
   feedMain.emit({ type: 'transient', event: { type: 'assistant/live-chunk' } })
   feedMain.emit(turnEvent('turn/end', 1, { kind: 'error' }))
-  feedMain.emit(turnEvent('turn/end', 2, { kind: 'aborted' }))
-  assert.equal(soundPlays.length, 1, '错误/取消不能当作完成')
+  feedMain.emit(turnEvent('turn/end', 2, { kind: 'aborted', reason: { kind: 'user' } }))
+  assert.deepEqual(soundPlays.slice(1).map(nameOf), ['failed.wav', 'failed.wav'], '错误/强制中断应播失败音')
   feedMain.emit(turnEvent('turn/start', 2))
-  assert.deepEqual(soundPlays.slice(1).map(nameOf), ['start.wav'])
+  assert.deepEqual(soundPlays.slice(3).map(nameOf), ['start.wav'])
   feedMain.emit(turnEvent('turn/end', 2, { kind: 'completed' }))
-  assert.deepEqual(soundPlays.slice(2).map(nameOf), ['complete.mp3'])
+  assert.deepEqual(soundPlays.slice(4).map(nameOf), ['complete.mp3'])
+})
+
+check('所有非 completed 的 turn/end 都播失败音', () => {
+  const before = soundPlays.length
+  const reasons = [
+    { kind: 'blocked' },
+    { kind: 'max-tokens' },
+    { kind: 'interrupted' },
+    { kind: 'forked' },
+    { kind: 'future-reason' },
+    undefined
+  ]
+  for (let i = 0; i < reasons.length; i += 1) feedMain.emit(turnEvent('turn/end', 100 + i, reasons[i]))
+  assert.equal(soundPlays.length, before + reasons.length)
+  assert.ok(soundPlays.slice(before).every((play) => play.src.endsWith('/failed.wav')))
 })
 
 check('切换主会话退订旧事件流，切回只跟新增量', () => {
@@ -792,12 +808,13 @@ await checkAsync('非 GET/HEAD 返回 405 且带 allow', async () => {
   assert.equal(response.headers.get('allow'), 'GET, HEAD')
 })
 
-await checkAsync('四段音效按原文件名、MIME 与完整字节返回', async () => {
+await checkAsync('五段音效按原文件名、MIME 与完整字节返回', async () => {
   const expected = [
     ['start.wav', 'audio/wav'],
     ['comfirm.wav', 'audio/wav'],
     ['cancel.wav', 'audio/wav'],
-    ['complete.mp3', 'audio/mpeg']
+    ['complete.mp3', 'audio/mpeg'],
+    ['failed.wav', 'audio/wav']
   ]
   for (const [name, type] of expected) {
     const response = await serveSound(new Request(soundUrl(name)))

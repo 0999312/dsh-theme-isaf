@@ -10,12 +10,12 @@
  * 只 `require('react')`（它在平台基线模块表里）；不要再 require 别的包，
  * 想用额外模块必须在 package.json 的 `dsh.client.external` 里逐个声明。
  *
- * 本主题做四件事：
+ * 本主题做五件事：
  *   1. 用 `ctx.theme.overrideTokens(source, tokens)` 覆盖 48 个中性 + 6 个强调派生 token；
  *   2. 把 accent 选择持久化到 localStorage（零依赖，避开 schemastery/host Config）；
  *   3. 在设置 → 通用 里自加一行（`settings.general.item`），带壁纸横幅与三个强调色；
  *   4. 给应用外壳加 12px 壁纸边框与一层不挡鼠标的 CRT 扫描线。
- *   5. 按会话生命周期与确认弹窗的确认 / 取消按钮，播放插件自带的四段音效。
+ *   5. 按会话生命周期与确认弹窗的确认 / 取消按钮，播放插件自带的五段音效；非正常结束播失败音。
  *
  * 首帧启动画面、壁纸与音效路由在宿主半 index.js；两边共享包名/入口 id 与资源路径。
  */
@@ -45,7 +45,8 @@ window.__ModuleLoader__.load({
       start: 'start.wav',
       confirm: 'comfirm.wav',
       cancel: 'cancel.wav',
-      complete: 'complete.mp3'
+      complete: 'complete.mp3',
+      failed: 'failed.wav'
     }
 
     /** 三个强调色。light 要压得住白字，dark 要压得住深色字。 */
@@ -430,7 +431,7 @@ window.__ModuleLoader__.load({
       return null
     }
 
-    /** 预载四段音频；没有 Audio（例如 SSR）或浏览器拒绝播放时都不影响主题。 */
+    /** 预载五段音频；没有 Audio（例如 SSR）或浏览器拒绝播放时都不影响主题。 */
     function createSoundPlayer() {
       if (typeof Audio !== 'function') return null
       const tracks = Object.create(null)
@@ -481,7 +482,7 @@ window.__ModuleLoader__.load({
 
     /**
      * 音效监听跟着当前主会话走：
-     *   - 只吃事件窗口的 append 增量：turn/start → start；turn/end 且 reason.kind === completed → complete。
+     *   - 只吃事件窗口的 append 增量：turn/start → start；turn/end 且 reason.kind === completed → complete，其余 → failed。
      *   - 切换会话时退订旧 binding 的 eventSource，不把历史窗口当作新事件补播。
      *   - 点击确认弹窗的 primary / outline 按钮 → confirm / cancel。
      */
@@ -510,6 +511,7 @@ window.__ModuleLoader__.load({
           else if (event.type === 'turn/end') {
             const reason = event.data !== null && event.data !== undefined ? event.data.reason : null
             if (reason !== null && reason !== undefined && reason.kind === 'completed') play('complete')
+            else play('failed')
           }
         }
       }

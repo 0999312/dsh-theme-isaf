@@ -47,7 +47,7 @@ ISAF 的全称是 **Independent State Allied Forces**，中文常译“独立国
 - **海报式辉光**：壁纸叠一层从中心向外压暗的冷蓝径向遮罩，参考 `startup-poster.png` 的发光层次，但不直接叠海报图，避免两个 ISAF 标识互相打架。
 - **直角 HUD**：主面板、侧栏、按钮均为直角；保留 72px 战术网格与轻扫描线。
 - **启动动画**：自带 5.53 秒 ISAF 预简报 MP4（H.264 + AAC，638×478）；与 `dsh-boot-video` 联动时完整播放。
-- **四段交互音效**：开始生成、确认弹窗、取消弹窗、任务正常完成各有提示音。
+- **五段交互音效**：开始生成、确认弹窗、取消弹窗、任务正常完成与任务失败各有提示音。
 - **无 backdrop-filter**：面板只用半透明底色。Chrome 在透明祖先链下会把 backdrop 采样成黑色，壁纸会被整片遮掉；这是本主题刻意避开的坑。
 
 ## 安装
@@ -57,7 +57,7 @@ ISAF 的全称是 **Independent State Allied Forces**，中文常译“独立国
 ### 方式一：从 tgz 安装
 
 ~~~powershell
-dsh plugin --profile web add <path-to>/dsh-theme-isaf-0.1.9.tgz
+dsh plugin --profile web add <path-to>/dsh-theme-isaf-0.1.10.tgz
 ~~~
 
 ### 方式二：从仓库链目录
@@ -99,9 +99,10 @@ dsh plugin --profile web list
 | 点击确认弹窗的确认 | `comfirm.wav` | 文件名保留素材原始拼写 |
 | 点击取消弹窗的取消 | `cancel.wav` | 带主按钮和描边按钮的确认对话框 |
 | 任务正常完成 | `complete.mp3` | `turn/end` 且 `reason.kind === 'completed'` |
+| 任务失败或中断 | `failed.wav` | `turn/end` 且 `reason.kind !== 'completed'`（强制中断、报错、阻塞、超限等） |
 
 只跟随当前选中的主会话的新事件，不补播历史；切换会话会解绑旧会话。
-取消、报错或其他非正常结束不播「完成」。音效只在确认对话框的底部按钮上触发，
+强制中断、取消、报错或其他非正常结束播放 `failed.wav`，不播「完成」；只有 `reason.kind === 'completed'` 才播 `complete.mp3`。音效只在确认对话框的底部按钮上触发，
 设置面板与普通按钮不会误触发；没有 `Audio` 或浏览器拒绝自动播放时会静默跳过，不影响主题。
 
 ## 目录
@@ -120,7 +121,8 @@ dsh-theme-isaf/
 │  ├─ start.wav        # 开始生成
 │  ├─ comfirm.wav      # 确认弹窗（保留原始拼写）
 │  ├─ cancel.wav       # 取消弹窗
-│  └─ complete.mp3     # 正常完成
+│  ├─ complete.mp3     # 正常完成
+│  └─ failed.wav       # 任务失败或中断
 ├─ scripts/
 │  ├─ smoke.mjs        # 无浏览器自检
 │  └─ palette.ps1      # 参考图取色（色簇 / WCAG 对比度）
@@ -140,7 +142,7 @@ node scripts/smoke.mjs
 
 输出应包含：
 
-- 33 项 bundle / host 契约断言（含音效路由、事件与弹窗判定）；
+- 34 项 bundle / host 契约断言（含音效路由、事件与弹窗判定）；
 - 48 项 WCAG 对比度断言（3 个强调色 × light/dark × 8 个前景/背景组合）；
 - 最后一行 `全部通过。`。
 
@@ -193,5 +195,5 @@ node scripts/smoke.mjs
 
 ## 版本
 
-当前 `0.1.9`：兼容范围更新到 DSH 0.3.0-rc.3，新增开始 / 确认 / 取消 / 完成四段交互音效。
+当前 `0.1.10`：兼容 DSH 0.3.0-rc.3，五段交互音效补齐任务失败 / 中断提示。
 完整变更见 [CHANGELOG.md](CHANGELOG.md)。

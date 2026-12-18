@@ -8,7 +8,7 @@
 
 1. **决策空间是封闭的。** 主题不是自由设计，是 48 个中性 token + 6 个强调派生 token 的双值映射，落位由语义定死。
 2. **取色是机械的。** `scripts/palette.ps1` 把参考图压成 8 个色簇，给出面积、亮度、饱和度、对比度、角色提示；不需要人眼估 hex。
-3. **验收是机器判的。** `scripts/smoke.mjs` 81 项断言（33 项契约 + 48 项 WCAG），红了就是红了，绿了就能交付。
+3. **验收是机器判的。** `scripts/smoke.mjs` 82 项断言（34 项契约 + 48 项 WCAG），红了就是红了，绿了就能交付。
 
 所以一轮的真实工作量是：读一张表、做 5–8 个取舍、跑一次自检。
 
@@ -196,10 +196,10 @@ no  hex       share      L onWhite onBlack   sat  hint
 
 `node scripts/smoke.mjs` 跑两组：
 
-**A. 契约（33 项）**
+**A. 契约（34 项）**
 
-- **A1 浏览器半（19 项）** —— bundle 注册 id、插件对象形状、`factory` 只 `require('react')`、`overrideTokens` 的 source 等于包名、每个 token 都是 `{light, dark}` 双值、设置行注册在 `settings.general.item` 上、zh+en 词典齐、行组件渲染出三个按钮、点按钮回写、换色重下一层并持久化、外壳样式与 CRT 层已安装、不再覆盖 `_frame::before`（Windows 拖拽条）、chip 选中态不借 dimmed token、13 个表面 token 在 light 下仍是深底；四段音效预载、事件判定（仅 `turn/start` 与 `completed` 的 `turn/end`）、切换主会话退订、确认弹窗按钮判定与卸载清理。
-- **A2 宿主半（14 项）** —— `ENTRY_ID` 与 cordis 行 id 一致、`webserver/index-inject` 推了首帧样式（含 `[data-dsh-boot]` / `startup-poster.png` / 隐藏默认字标）、`BOOT_DEFAULTS_SCRIPT` 只补 null（空、off、已选三种情形）、`/theme-isaf/assets` 与 `/theme-isaf/sounds` 前缀路由已注册、壁纸/启动封面/启动 MP4 的 MIME 和字节数正确、HEAD 不带 body、相对 URL 也能取到资源、未知资源与目录探测 404、非 GET/HEAD 405；四段音效按原文件名 / MIME / 完整字节返回，HEAD、404、目录探测与 POST 行为同资源路由。
+- **A1 浏览器半（20 项）** —— bundle 注册 id、插件对象形状、`factory` 只 `require('react')`、`overrideTokens` 的 source 等于包名、每个 token 都是 `{light, dark}` 双值、设置行注册在 `settings.general.item` 上、zh+en 词典齐、行组件渲染出三个按钮、点按钮回写、换色重下一层并持久化、外壳样式与 CRT 层已安装、不再覆盖 `_frame::before`（Windows 拖拽条）、chip 选中态不借 dimmed token、13 个表面 token 在 light 下仍是深底；五段音效预载、事件判定（`turn/start` 播开始，`completed` 播完成，其余 `turn/end` 播失败）、切换主会话退订、确认弹窗按钮判定与卸载清理。
+- **A2 宿主半（14 项）** —— `ENTRY_ID` 与 cordis 行 id 一致、`webserver/index-inject` 推了首帧样式（含 `[data-dsh-boot]` / `startup-poster.png` / 隐藏默认字标）、`BOOT_DEFAULTS_SCRIPT` 只补 null（空、off、已选三种情形）、`/theme-isaf/assets` 与 `/theme-isaf/sounds` 前缀路由已注册、壁纸/启动封面/启动 MP4 的 MIME 和字节数正确、HEAD 不带 body、相对 URL 也能取到资源、未知资源与目录探测 404、非 GET/HEAD 405；五段音效按原文件名 / MIME / 完整字节返回，HEAD、404、目录探测与 POST 行为同资源路由。
 
 **B. 对比度（48 项）** —— 三个强调色 × 明暗两套 × 八个位点：
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.10 — 2026-12-18
+
+- 新增第五段交互音效 `failed.wav`：主会话的 `turn/end` 只要 `reason.kind !== 'completed'` 就播放失败音，
+  覆盖强制中断（`aborted`）、报错（`error`）、阻塞（`blocked`）、输出超限（`max-tokens`），
+  以及 `interrupted`、`forked`、后续扩展或缺少 reason 的结束事件；正常完成仍只播 `complete.mp3`。
+- `/theme-isaf/sounds` 路由与客户端预载列表加入 `failed.wav`，素材随包发布。
+- 自检扩到 34 项契约 + 48 项对比度（共 82 项），覆盖五段素材路由与所有非正常结束判定。
+
 ## 0.1.9 — 2026-12-18
 
 - 兼容范围更新为 DSH `>=0.3.0-rc.3 <0.4.0-0`；客户端清单补上会话服务与 UI 会话依赖。

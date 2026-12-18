@@ -8,14 +8,14 @@
  *      `webserver/index-inject` 把一段 <style> 塞进 <head> 最前面，让第一帧
  *      就是 ISAF 启动动画，而不是默认的 HARNESS 字标。
  *   2. 自带资源：内置的 /plugins/<pkg>/assets 只放行 svg/png/webp/jpg/jpeg，
- *      所以壁纸、启动动画与四段交互音效由本插件注册 /theme-isaf/assets 与
+ *      所以壁纸、启动动画与五段交互音效由本插件注册 /theme-isaf/assets 与
  *      /theme-isaf/sounds 前缀路由自己发。资源只读包内 assets/ 与 sounds/，
  *      文件名走精确白名单，不做目录穿越。
  *
  * 浏览器半用 `/theme-isaf/assets/wallpaper.png` 作 CRT 边框与设置行预览；
  * 启动画面优先由 dsh-boot-video 播放 `startup.mp4`，boot-video 缺席时
  * 用 `startup-poster.png` 做首帧静态封面。浏览器半用 `/theme-isaf/sounds/`
- * 下的四段音效反馈开始生成、确认、取消与完成。这些路由都由本文件提供。
+ * 下的五段音效反馈开始生成、确认、取消、正常完成与失败中断。这些路由都由本文件提供。
  *
  * @param {import('cordis').Context} ctx - 宿主侧插件上下文。
  */
@@ -45,7 +45,8 @@ const SOUNDS = new Map([
   ['/start.wav', { file: 'start.wav', type: 'audio/wav' }],
   ['/comfirm.wav', { file: 'comfirm.wav', type: 'audio/wav' }],
   ['/cancel.wav', { file: 'cancel.wav', type: 'audio/wav' }],
-  ['/complete.mp3', { file: 'complete.mp3', type: 'audio/mpeg' }]
+  ['/complete.mp3', { file: 'complete.mp3', type: 'audio/mpeg' }],
+  ['/failed.wav', { file: 'failed.wav', type: 'audio/wav' }]
 ])
 
 /** 与 client.js 的 BOOT_VIDEO_FIXED_ASSET / KEY 保持一致。 */
